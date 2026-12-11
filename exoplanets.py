@@ -449,6 +449,7 @@ def _(df_default, plt, sns):
     plt.xlabel("Mass ($M_{\\oplus}$)")
     plt.ylabel("Radius ($R_{\\oplus}$)")
     plt.title(f"Mass-Radius Distribution (N = {len(df_mr)} out of {len(df_default)})")
+    plt.legend(fontsize=10)
     plt.show()
     return (df_mr,)
 
