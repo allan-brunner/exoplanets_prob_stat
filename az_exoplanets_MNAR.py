@@ -11,9 +11,10 @@ def _():
     import seaborn as sns
     import numpy as np
     import matplotlib.pyplot as plt
+    from sklearn.model_selection import train_test_split
     import re
 
-    return mo, np, pd, plt, sns
+    return mo, np, pd, plt, sns, train_test_split
 
 
 @app.cell
@@ -24,8 +25,8 @@ def _(pd, sns):
     sns.set_theme(style="whitegrid")
 
     R_SUN_AU = 0.00465047
-    ALBEDO_BOND = 0
-    return ALBEDO_BOND, R_SUN_AU, df_default
+    DEFAULT_ALBEDO_BOND = 0
+    return DEFAULT_ALBEDO_BOND, R_SUN_AU, df_default
 
 
 @app.cell(hide_code=True)
@@ -57,16 +58,21 @@ def _(mo):
 
 
 @app.cell
-def _(ALBEDO_BOND, R_SUN_AU, df_default, np, plt, sns):
-    df_teqt = df_default[["pl_eqt", "st_teff", "st_rad", "pl_orbsmax", "discoverymethod"]].dropna().copy()
+def _(DEFAULT_ALBEDO_BOND, R_SUN_AU, df_default, np, plt, sns):
+    df_eqt = df_default[["pl_eqt", "st_teff", "st_rad", "pl_orbsmax", "discoverymethod"]].dropna().copy()
 
+    def boltzman_law(dataframe, albedo = 0):
+        return dataframe["st_teff"] * np.sqrt(dataframe["st_rad"] * R_SUN_AU / (2 * dataframe["pl_orbsmax"])) * (1 - albedo) ** 0.25
+    
 
-    df_teqt["pl_calc_eqt"] = df_teqt["st_teff"] * np.sqrt(df_teqt["st_rad"] * R_SUN_AU / (2 * df_teqt["pl_orbsmax"])) * np.pow((1 - ALBEDO_BOND), 1/4)
-    df_teqt = df_teqt.sort_values("pl_calc_eqt").reset_index(drop=True)
+    df_eqt["pl_calc_eqt"] = boltzman_law(df_eqt)
+
+    np.pow((1 - DEFAULT_ALBEDO_BOND), 1/4)
+    df_eqt = df_eqt.sort_values("pl_calc_eqt").reset_index(drop=True)
 
 
     _fig, _ax = plt.subplots(figsize=(10, 5))
-    sns.lineplot(data=df_teqt[["pl_eqt", "pl_calc_eqt"]], dashes=False, linewidth=1, ax=_ax)
+    sns.lineplot(data=df_eqt[["pl_eqt", "pl_calc_eqt"]], dashes=False, linewidth=1, ax=_ax)
 
     _ax.set(
         xlabel="Planets ordered by pl_calc_eqt",
@@ -74,17 +80,17 @@ def _(ALBEDO_BOND, R_SUN_AU, df_default, np, plt, sns):
     )
 
     _fig
-    return (df_teqt,)
+    return boltzman_law, df_eqt
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    As can be seen, our calculated values correspond closely to the `pl_eqt` values, but a few outliers remain.
+    As can be seen, the archive values of `pl_eqt` follow the Stefan-Boltzmann law closely, apart from a few outliers.
 
     At the far left, the `pl_calc_eqt` value is very low, whilst `pl_eqt` is high. According to our formula, low temperatures indicate a great distance from their host star. Most of these planets were discovered through direct imaging, and upon further investigation, [NASA’s documentation](https://exoplanetarchive.ipac.caltech.edu/docs/API_PS_columns.html#:~:text=pl%5Feqt,X,-pl%5Feqt%5Freflink) defines `pl_eqt` differently. This is the effective temperature required to match the planet’s measured luminosity, assuming a perfect `black body`. It therefore includes the planet’s internal heat, which is significant for gas giants, whereas our formula only takes stellar heating into account. In short, instead of measuring what arrives, we measure what is emitted.
 
-    The remaining outliers cannot be explained by direct imaging. Thîs is may due from different assumptions regarding the albedo parameter or the redistribution of heat, or even from inconsistent data.
+    The remaining outliers cannot be explained by direct imaging. They may come from publications using different albedo values or heat redistribution assumptions, or from inconsistent data. We will estimate the albedo that best fits the data later on.
 
     Here is the same graph again but we removes the rows with imaging as discovery method :
     """)
@@ -92,26 +98,158 @@ def _(mo):
 
 
 @app.cell
-def _(df_teqt, plt, sns):
-    df_teqt2 = df_teqt[df_teqt["discoverymethod"] != "Imaging"]
+def _(df_eqt, plt, sns):
+    df_eqt_no_imaging = df_eqt[df_eqt["discoverymethod"] != "Imaging"]
 
-    fig, ax = plt.subplots(figsize=(10, 5))
-    sns.lineplot(data=df_teqt2[["pl_eqt", "pl_calc_eqt"]], dashes=False, linewidth=1, ax=ax)
+    _fig, _ax = plt.subplots(figsize=(10, 5))
+    sns.lineplot(data=df_eqt_no_imaging[["pl_eqt", "pl_calc_eqt"]], dashes=False, linewidth=1, ax=_ax)
 
-    ax.set(
+    _ax.set(
         xlabel="Planets ordered by pl_calc_eqt",
         ylabel="Equilibrium Temperature (K)",
     )
 
-    fig
+    _fig
     return
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
- 
+    Right, now that we have defined what the equilibrium temperature is and which column is important, we can check whether the dataset is complete for `pl_eqt` and, if there are any missing values, see whether this affects `st_teff`, `st_rad` or `pl_orbsmax`.
     """)
+    return
+
+
+@app.cell
+def _(df_default, pd, plt, sns):
+    print(f"Missing data percentage for 'pl_eqt': {df_default['pl_eqt'].isna().mean():.2%}")
+
+    linked_columns = ["st_teff", "st_rad", "pl_orbsmax"]
+
+    def labelize(row):
+        missing = [c for c in linked_columns if pd.isna(row[c])]
+        if not missing:
+            return "All present"
+        return "Missing: " + ", ".join(missing)
+
+    df_eqt_missing = df_default[df_default["pl_eqt"].isna() & (df_default["discoverymethod"] != "Imaging")].copy()
+    df_eqt_missing["label"] = df_eqt_missing.apply(labelize, axis=1)
+    df_eqt_missing = df_eqt_missing["label"].value_counts(normalize=True)
+
+    _fig, _ax = plt.subplots(figsize=(10, 5))
+
+    sns.barplot(x=df_eqt_missing.values, y=df_eqt_missing.index, ax=_ax)
+    _ax.set_ylabel("")
+    _ax.set_title("Which inputs are missing when pl_eqt is missing?")
+    plt.tight_layout()
+    plt.show()
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    This graph shows that approximately 72% of the planets (`default_flag` = 1) do not have a `pl_eqt` value and that, of these, approximately 34% have the three parameters required by the Stefan-Boltzmann equation, which, as a reminder, are `st_teff`, `st_rad` and `pl_orbsmax`. A first step would therefore be to calculate the `pl_eqt` value directly for these planets, which would immediately make the dataset much more complete.
+
+    There is, however, a catch: we naively set the Bond albedo to 0, which means that each planet absorbs all the light it receives. As mentioned earlier, this is not true for all planets, and not all publications start from the same assumption: many use the value 0, while others use values such as 0.3 (as for Earth).
+
+    Since the actual albedo of most exoplanets is unknown, we cannot use a single value per planet. We therefore seek the unique albedo $A_B$ that minimizes the error between our formula and the known values of `pl_eqt`. We estimate it on 80% of the known planets (“training set”), then verify on the remaining 20% (“validation set”) whether it actually shows better results than $A_B = 0$.
+    """)
+    return
+
+
+@app.cell
+def _(df_eqt, np, plt, train_test_split):
+    _known = df_eqt[df_eqt["discoverymethod"] != "Imaging"]
+    _known = _known.groupby("discoverymethod").filter(lambda g: len(g) >= 2)
+                                                  
+    train, test = train_test_split(
+        _known, test_size=0.2, stratify=_known["discoverymethod"], random_state=0
+    )
+
+    _log_ratio = np.log(train["pl_eqt"] / train["pl_calc_eqt"])
+
+    _albedo = 0.5
+    _learning_rate = 0.01
+    _losses = []
+
+    for _ in range(3000):
+        _residual = _log_ratio - 0.25 * np.log(1 - _albedo)
+        _losses.append(_residual.abs().mean())
+    
+        _gradient = np.sign(_residual).mean() / (4 * (1 - _albedo))
+        _albedo = np.clip(_albedo - _learning_rate * _gradient, 0, 0.99)
+
+    best_albedo = _albedo
+
+    print(f"Train: {len(train)}, Test: {len(test)}")
+    print(f"Gradient descent result : {best_albedo:.4f}")
+
+    for _a in [0, best_albedo]:
+        _pred = test["pl_calc_eqt"] * (1 - _a) ** 0.25
+        _err = (_pred - test["pl_eqt"]).abs() / test["pl_eqt"]
+        print(f"Albedo {_a:.3f}: median error {_err.median():.2%}")
+
+    _fig, _ax = plt.subplots(figsize=(10, 4))
+    _ax.plot(_losses)
+    _ax.set(xlabel="Iteration", ylabel="Loss", title="Gradient descent on the albedo")
+    _fig
+    return (best_albedo,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    To find the best albedo, I use gradient descent on a loss function. For each planet $i$, I compare the archive temperature with the one I calculated earlier with an albedo of 0, using the logarithm of their ratio:
+
+    $$r_i = \ln\left(\frac{T_{\text{archive},i}}{T_{\text{calc},i}}\right)$$
+
+    If a planet followed the formula perfectly with an albedo $A_B$, we would have $r_i = \frac{1}{4}\ln(1 - A_B)$. The difference between the two is the error:
+
+    $$e_i = r_i - \frac{1}{4}\ln(1 - A_B)$$
+
+    The loss function is the mean absolute error:
+
+    $$L(A_B) = \frac{1}{n}\sum_{i=1}^{n}\left| e_i \right|$$
+
+    I use the absolute error rather than the squared error because the archive contains several outliers, which would otherwise change the result drasticly.
+
+    To minimise $L$, we need its derivative.
+
+    $$\frac{de_i}{dA_B} = \frac{1}{4(1 - A_B)}$$
+
+    The absolute value has a slope of $+1$ when $e_i$ is positive and $-1$ when it is negative, which is simply the sign of $e_i$. Combining this with the previous derivative, we get:
+    $$\frac{dL}{dA_B} = \frac{1}{4(1 - A_B)} \cdot \frac{1}{n}\sum_{i=1}^{n}\operatorname{sign}(e_i)$$
+
+    Gradient descent starts from $A_B = 0.5$ and repeatedly moves against this slope, with a learning rate $\eta = 0.01$:
+
+    $$A_B \leftarrow A_B - \eta \, \frac{dL}{dA_B}$$
+
+    The best albedo found is 0.0019 ! We can therefore now fill in the rows with the following columns while minimizing the error.
+    """)
+    return
+
+
+@app.cell
+def _(best_albedo, boltzman_law, df_default, np):
+    df_filled = df_default.copy()
+
+    _to_fill = (
+        df_filled["pl_eqt"].isna()
+        & boltzman_law(df_filled, best_albedo).notna()
+        & (df_filled["discoverymethod"] != "Imaging")
+    )
+
+    df_filled["pl_eqt_source"] = np.where(df_filled["pl_eqt"].notna(), "archive", "missing")
+    df_filled.loc[_to_fill, "pl_eqt"] = boltzman_law(df_filled, best_albedo)
+    df_filled.loc[_to_fill, "pl_eqt_source"] = "boltzmann law"
+
+    print(f"Filled: {_to_fill.sum()} planets")
+    print(f"Missing before: {df_default['pl_eqt'].isna().mean():.1%}")
+    print(f"Missing after:  {df_filled['pl_eqt'].isna().mean():.1%}")
+    print("---")
+    print(df_filled["pl_eqt_source"].value_counts())
     return
 
 
