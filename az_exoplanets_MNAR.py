@@ -24,15 +24,21 @@ def _(pd, sns):
 
     sns.set_theme(style="whitegrid")
 
+    G = 6.67430e-11
+
     R_SUN_AU = 0.00465047
+
+    M_SUN = 1.98847e30
+    M_EARTH = 5.9722e24
+
     DEFAULT_ALBEDO_BOND = 0
-    return DEFAULT_ALBEDO_BOND, R_SUN_AU, df_default
+    return DEFAULT_ALBEDO_BOND, M_EARTH, M_SUN, R_SUN_AU, df_default
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## Planetary equilibrum temperature `plt_eqt`
+    ## Planetary equilibrum temperature `plt_eqt` and Semi-major axis of the planet `pl_orbsmax`
 
     The temperature equilibrium is a theoritical temperature of a planet would reach if it's energy balance were perfectly stable. In this case it means she emits the same amount of energy that she receives from her star.
 
@@ -45,7 +51,7 @@ def _(mo):
 
     Applying the Stefan-Boltzmann law to this energy balance yields the standard equation:
 
-    $$T{\text{eq}} = T{\star} \sqrt{\frac{R_{\star}}{2a}} (1 - A_B)^{1/4}$$
+    $$T_{\text{eq}} = T_{\star} \sqrt{\frac{R_{\star}}{2a}} (1 - A_B)^{1/4}$$
 
     - $T{\star}$: surface temperature of the star.
     - $R_{\star}$: radius of the star.
@@ -63,7 +69,7 @@ def _(DEFAULT_ALBEDO_BOND, R_SUN_AU, df_default, np, plt, sns):
 
     def boltzman_law(dataframe, albedo = 0):
         return dataframe["st_teff"] * np.sqrt(dataframe["st_rad"] * R_SUN_AU / (2 * dataframe["pl_orbsmax"])) * (1 - albedo) ** 0.25
-    
+
 
     df_eqt["pl_calc_eqt"] = boltzman_law(df_eqt)
 
@@ -154,16 +160,16 @@ def _(mo):
 
     There is, however, a catch: we naively set the Bond albedo to 0, which means that each planet absorbs all the light it receives. As mentioned earlier, this is not true for all planets, and not all publications start from the same assumption: many use the value 0, while others use values such as 0.3 (as for Earth).
 
-    Since the actual albedo of most exoplanets is unknown, we cannot use a single value per planet. We therefore seek the unique albedo $A_B$ that minimizes the error between our formula and the known values of `pl_eqt`. We estimate it on 80% of the known planets (“training set”), then verify on the remaining 20% (“validation set”) whether it actually shows better results than $A_B = 0$.
+    Since albedo is unique to each exoplanet, largely unknown, and independent of the other columns in the dataset, we optimize for a single albedo $A_B$ that minimizes the error against the known `pl_eqt` values. We estimate it on 80% of the known planets (“training set”), then verify on the remaining 20% (“validation set”) whether it actually shows better results than $A_B = 0$.
     """)
     return
 
 
 @app.cell
-def _(df_eqt, np, plt, train_test_split):
+def _(df_eqt, np, plt, sns, train_test_split):
     _known = df_eqt[df_eqt["discoverymethod"] != "Imaging"]
     _known = _known.groupby("discoverymethod").filter(lambda g: len(g) >= 2)
-                                                  
+                                              
     train, test = train_test_split(
         _known, test_size=0.2, stratify=_known["discoverymethod"], random_state=0
     )
@@ -177,7 +183,7 @@ def _(df_eqt, np, plt, train_test_split):
     for _ in range(3000):
         _residual = _log_ratio - 0.25 * np.log(1 - _albedo)
         _losses.append(_residual.abs().mean())
-    
+
         _gradient = np.sign(_residual).mean() / (4 * (1 - _albedo))
         _albedo = np.clip(_albedo - _learning_rate * _gradient, 0, 0.99)
 
@@ -186,15 +192,25 @@ def _(df_eqt, np, plt, train_test_split):
     print(f"Train: {len(train)}, Test: {len(test)}")
     print(f"Gradient descent result : {best_albedo:.4f}")
 
-    for _a in [0, best_albedo]:
+    _fig, (_ax1, _ax2) = plt.subplots(1, 2, figsize=(14, 4))
+    _ax1.plot(_losses)
+    _ax1.set(xlabel="Iteration", ylabel="Loss", title="Gradient descent on the albedo")
+
+
+    _bar_colors = ["tab:blue", "tab:orange"]
+    _med_colors = ["navy", "crimson"]
+    for _a, _bc, _mc in zip([0, best_albedo], _bar_colors, _med_colors):
         _pred = test["pl_calc_eqt"] * (1 - _a) ** 0.25
         _err = (_pred - test["pl_eqt"]).abs() / test["pl_eqt"]
         print(f"Albedo {_a:.3f}: median error {_err.median():.2%}")
-
-    _fig, _ax = plt.subplots(figsize=(10, 4))
-    _ax.plot(_losses)
-    _ax.set(xlabel="Iteration", ylabel="Loss", title="Gradient descent on the albedo")
+        sns.histplot(_err, bins=25, color=_bc, stat="density", alpha=0.4, label=f"Albedo {_a:.3f}", ax=_ax2)
+        _ax2.axvline(_err.median(), color=_mc, linestyle="--", label=f"Médiane {_a:.3f} : {_err.median():.3%}")
+    
+    _ax2.set(xlabel="Relative Error", ylabel="Density", title="Error Distribution")
+    _ax2.legend()
     _fig
+
+
     return (best_albedo,)
 
 
@@ -248,8 +264,80 @@ def _(best_albedo, boltzman_law, df_default, np):
     print(f"Filled: {_to_fill.sum()} planets")
     print(f"Missing before: {df_default['pl_eqt'].isna().mean():.1%}")
     print(f"Missing after:  {df_filled['pl_eqt'].isna().mean():.1%}")
-    print("---")
     print(df_filled["pl_eqt_source"].value_counts())
+    return (df_filled,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    As the figures above show, we were able to populate 1,572 planets using only physics, based on Boltzmann's law.
+
+    We now need to examine the actual temperatures where `pl_orbsmax` is missing. Fortunately, another law allows us to calculate the average distance of a planet from its star based on the star’s mass `st_mass` and the planet’s orbital period around it, `pl_orbper`. This is Kepler’s third law, which is expressed as follows:
+
+    $$a^3 = \frac{G (M_\star + M_p)}{4\pi^2}  P^2$$
+
+    - $a$ `pl_orbsxmax`: Semi-major axis of the planet in Astronomical Units (AU)
+    - $G$: Universal gravitational constant ($\approx 6.67430 \times 10^{-11}\ \text{m}^3\,\text{kg}^{-1}\,\text{s}^{-2}$)
+    - $M_\star$ `st_mass` : Mass of the host star in Solar masses ($M_\odot$)
+    - $m_p$ `pl_masse`: Mass of the orbiting planet in Earth masses ($M_\oplus$)
+    - $P$ `pl_orbper`: Orbital period of the orbiting planet in days
+
+    As you may have noticed earlier, I didn't mention the exoplanet's mass, and I did that on purpose because:
+
+    $$M_\star + M_p \approx M_\star$$
+    """)
+    return
+
+
+@app.cell
+def _(M_EARTH, M_SUN, df_default, plt, sns):
+    df_comp_mp_ms = df_default.loc[
+        df_default["pl_masse"].notna() & df_default["st_mass"].notna(), 
+        ["pl_masse", "st_mass"]
+    ].copy()
+
+
+    M_SUN_EARTH_RATIO = M_SUN / M_EARTH
+    print(f"Unit ratio : {M_SUN_EARTH_RATIO}")
+
+    df_comp_mp_ms['Mp_to_Msun'] = df_comp_mp_ms['pl_masse'] / M_SUN_EARTH_RATIO
+    df_comp_mp_ms["Mp_Ms_Ratio"] = df_comp_mp_ms['Mp_to_Msun'] / df_comp_mp_ms['st_mass']
+
+
+    _fig, _ax = plt.subplots(figsize=(10, 5))
+    sns.histplot(df_comp_mp_ms['Mp_Ms_Ratio'], bins=50, ax=_ax)
+    _ax.set_ylabel("Exoplanet count")
+    _ax.set_xlabel("Ratio Mp - Msun")
+    plt.show()
+
+    print(f"Planet - Star comparison : {len(df_comp_mp_ms)}")
+    print(f"Mass median of mp / M* : {df_comp_mp_ms['Mp_Ms_Ratio'].median():.5f}")
+    print(f"Avg median of mp / M* : {df_comp_mp_ms['Mp_Ms_Ratio'].mean():.5f}")
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    This approximation is valid given the units used, since the Earth's mass is 330,000 times smaller than that of the Sun. This will allow us to remove a column on which we rely to complete the dataset with an approximation that has a median of 0.0005 and a mean of 0.006.
+
+    We can rewrite the equation using factorization to clearly illustrate the approximation. Note that $\frac{M_p}{M_\star}$ is an extremely small value as we have shown.
+
+    $$ M_\star + M_p = M_\star * (1 + \frac{M_p}{M_\star}) \rightarrow M_\star + M_p \approx M_\star $$
+    """)
+    return
+
+
+@app.cell
+def _(df_filled):
+    _is_na = df_filled["pl_orbsmax"].isna()
+
+    _to_fill = (
+        _is_na
+        & df_filled["st_mass"].notna()
+        & df_filled["pl_orbper"].notna()
+    )
     return
 
 
